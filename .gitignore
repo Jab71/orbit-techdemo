@@ -1,0 +1,17 @@
+.toolchain/
+.gradle/
+.kotlin/
+.superpowers/
+build/
+*/build/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+*.log
+badging.txt
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
