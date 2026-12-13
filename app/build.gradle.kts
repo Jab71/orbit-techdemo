@@ -10,7 +10,23 @@ plugins {
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties()
 if (keystorePropsFile.exists()) {
-    keystoreProps.load(keystorePropsFile.inputStream())
+    keystorePropsFile.inputStream().use { keystoreProps.load(it) }
+}
+
+// Fail-fast: релизная сборка без ключа запрещена (не раздавать unsigned).
+val isReleaseTask = gradle.startParameter.taskNames.any { it.contains("Release") }
+if (isReleaseTask) {
+    if (!keystorePropsFile.exists()) {
+        throw GradleException("keystore.properties not found. Run setup-signing.ps1 first.")
+    }
+    for (key in listOf("storeFile", "storePassword", "keyAlias", "keyPassword")) {
+        if (keystoreProps.getProperty(key).isNullOrBlank()) {
+            throw GradleException("keystore.properties: missing '$key'. Run setup-signing.ps1.")
+        }
+    }
+    if (!file(keystoreProps.getProperty("storeFile")).exists()) {
+        throw GradleException("Keystore file not found: ${keystoreProps.getProperty("storeFile")}")
+    }
 }
 
 android {

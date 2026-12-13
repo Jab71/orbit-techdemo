@@ -60,6 +60,7 @@ class OrbitView @JvmOverloads constructor(
     private var downY: Float = 0f
     private var startCenterX: Float = 0f
     private var startCenterY: Float = 0f
+    private var activePointerId: Int = -1
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -70,6 +71,10 @@ class OrbitView @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         lastFrameNanos = 0L
+        velocityTracker?.recycle()
+        velocityTracker = null
+        activePointerId = -1
+        sim.endDrag(0f, 0f)
         super.onDetachedFromWindow()
     }
 
@@ -124,8 +129,9 @@ class OrbitView @JvmOverloads constructor(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 performClick()
-                downX = event.x
-                downY = event.y
+                activePointerId = event.getPointerId(0)
+                downX = event.getX(0)
+                downY = event.getY(0)
                 startCenterX = sim.centerX
                 startCenterY = sim.centerY
                 sim.dragTo(sim.centerX, sim.centerY)
@@ -133,10 +139,46 @@ class OrbitView @JvmOverloads constructor(
                 velocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
                 return true
             }
-            MotionEvent.ACTION_MOVE -> {
+            MotionEvent.ACTION_POINTER_DOWN -> {
                 velocityTracker?.addMovement(event)
-                val dx = (event.x - downX) / unit
-                val dy = (event.y - downY) / unit
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                velocityTracker?.addMovement(event)
+                val upId = event.getPointerId(event.actionIndex)
+                if (upId == activePointerId) {
+                    var nextId = -1
+                    var nextX = 0f
+                    var nextY = 0f
+                    for (i in 0 until event.pointerCount) {
+                        val pid = event.getPointerId(i)
+                        if (pid != upId) {
+                            nextId = pid
+                            nextX = event.getX(i)
+                            nextY = event.getY(i)
+                            break
+                        }
+                    }
+                    if (nextId >= 0) {
+                        activePointerId = nextId
+                        downX = nextX
+                        downY = nextY
+                        startCenterX = sim.centerX
+                        startCenterY = sim.centerY
+                        velocityTracker?.clear()
+                    } else {
+                        activePointerId = -1
+                        sim.endDrag(0f, 0f)
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val idx = if (activePointerId < 0) -1 else event.findPointerIndex(activePointerId)
+                if (idx < 0) return true
+                velocityTracker?.addMovement(event)
+                val dx = (event.getX(idx) - downX) / unit
+                val dy = (event.getY(idx) - downY) / unit
                 sim.dragTo(startCenterX + dx, startCenterY + dy)
                 return true
             }
@@ -144,13 +186,12 @@ class OrbitView @JvmOverloads constructor(
                 velocityTracker?.let { tracker ->
                     tracker.addMovement(event)
                     tracker.computeCurrentVelocity(1000)
-                    val vx = if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        tracker.xVelocity / unit
-                    } else 0f
-                    val vy = if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        tracker.yVelocity / unit
-                    } else 0f
+                    val vxRaw = if (activePointerId >= 0) tracker.getXVelocity(activePointerId) else 0f
+                    val vyRaw = if (activePointerId >= 0) tracker.getYVelocity(activePointerId) else 0f
+                    val vx = if (event.actionMasked == MotionEvent.ACTION_UP) vxRaw / unit else 0f
+                    val vy = if (event.actionMasked == MotionEvent.ACTION_UP) vyRaw / unit else 0f
                     sim.endDrag(vx, vy)
+                    activePointerId = -1
                     tracker.recycle()
                 } ?: sim.endDrag(0f, 0f)
                 velocityTracker = null

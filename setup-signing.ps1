@@ -6,9 +6,17 @@ $signDir = Join-Path $HOME 'tools\signing'
 $keystore = Join-Path $signDir 'orbit-release.jks'
 $props = Join-Path $root 'keystore.properties'
 
-if ((Test-Path $keystore) -and (Test-Path $props)) {
+$hasKeystore = Test-Path $keystore
+$hasProps = Test-Path $props
+if ($hasKeystore -and $hasProps) {
     Write-Host "signing already configured: $keystore"
     exit 0
+}
+if ($hasKeystore -and -not $hasProps) {
+    throw "Keystore exists ($keystore) but keystore.properties is missing. Restore the pair from backup together (password is stored only there). To start over knowingly, delete the .jks manually and rerun - updates for already installed users will then be impossible."
+}
+if (-not $hasKeystore -and $hasProps) {
+    throw "keystore.properties exists but the keystore file is missing ($keystore). Restore the .jks from backup. To start over knowingly, delete keystore.properties manually and rerun - updates for already installed users will then be impossible."
 }
 
 $keytool = Join-Path $root '.toolchain\jdk\bin\keytool.exe'
