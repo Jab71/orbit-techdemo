@@ -64,6 +64,10 @@ class OrbitView @JvmOverloads constructor(
     private val lastSatXY = FloatArray(10) { Float.NaN }
     private val lastSatDiameter = FloatArray(5)
     private val lastSatFar = BooleanArray(5)
+    private val lastOrbitXY = FloatArray(2 * 72 * 2) { Float.NaN }
+    private val flashPaint = Paint()
+    private var introStartNanos: Long = 0L
+    private var grabbedPlaneIndex: Int = -1
     private var lastPlanetRadiusPx: Float = 0f
 
     private var lastFrameNanos: Long = 0L
@@ -98,6 +102,8 @@ class OrbitView @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         lastFrameNanos = 0L
+        introStartNanos = System.nanoTime()
+        sim.restartIntro()
         Choreographer.getInstance().postFrameCallback(frameCallback)
     }
 
@@ -110,11 +116,13 @@ class OrbitView @JvmOverloads constructor(
         twistPrevAngle = Float.NaN
         pinchPrevSpan = 0f
         grabbedOrbIndex = -1
+        grabbedPlaneIndex = -1
         tapPlanetCandidate = false
         prevSatXY.fill(Float.NaN)
         lastSatXY.fill(Float.NaN)
         sim.endCameraDrag(0f, 0f, 0f)
         sim.releaseAllHeld()
+        sim.releaseAllPlanes()
         super.onDetachedFromWindow()
     }
 
@@ -145,18 +153,19 @@ class OrbitView @JvmOverloads constructor(
 
         var maxX = 0.256f
         var maxY = 0.256f
-        fun fillSamples(radius: Float, out: FloatArray) {
+        fun fillSamples(planeIndex: Int, out: FloatArray) {
             for (i in 0 until sampleCount) {
                 val a = i.toFloat() / sampleCount * 2f * PI.toFloat()
-                val p = sim.projectPoint(cos(a) * radius, 0f, sin(a) * radius)
+                val sp = sim.orbitScenePoint(planeIndex, a)
+                val p = sim.projectPoint(sp.first, sp.second, sp.third)
                 out[i * 2] = p.first
                 out[i * 2 + 1] = p.second
                 if (kotlin.math.abs(p.first) > maxX) maxX = kotlin.math.abs(p.first)
                 if (kotlin.math.abs(p.second) > maxY) maxY = kotlin.math.abs(p.second)
             }
         }
-        fillSamples(0.82f, outerXY)
-        fillSamples(0.60f, innerXY)
+        fillSamples(0, outerXY)
+        fillSamples(1, innerXY)
         for (i in 0 until sampleCount) {
             val a = i.toFloat() / sampleCount * 2f * PI.toFloat()
             val rp = sim.ringPoint(a)
@@ -180,6 +189,15 @@ class OrbitView @JvmOverloads constructor(
         fun screenX(nx: Float) = cx + nx * scale
         fun screenY(ny: Float) = cy + ny * scale
 
+        for (plane in 0..1) {
+            val arr = if (plane == 0) outerXY else innerXY
+            for (i in 0 until sampleCount) {
+                val idx = (plane * sampleCount + i) * 2
+                lastOrbitXY[idx] = screenX(arr[i * 2])
+                lastOrbitXY[idx + 1] = screenY(arr[i * 2 + 1])
+            }
+        }
+
         drawLoop(canvas, outerXY, orbitOuterPaint, scale * 0.030f, ::screenX, ::screenY)
         drawLoop(canvas, innerXY, orbitInnerPaint, scale * 0.024f, ::screenX, ::screenY)
 
@@ -194,6 +212,14 @@ class OrbitView @JvmOverloads constructor(
         drawRingSegments(canvas, front = true, ::screenX, ::screenY)
 
         drawSatellites(canvas, far = false, ::screenX, ::screenY, scale)
+
+        // мягкая белая вспышка интро
+        val flashElapsed = (System.nanoTime() - introStartNanos) / 1_000_000_000f
+        if (flashElapsed in 0f..0.35f) {
+            val alpha = ((0.35f - flashElapsed) / 0.35f * 255).toInt().coerceIn(0, 255)
+            flashPaint.color = Color.argb(alpha, 255, 255, 255)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), flashPaint)
+        }
     }
 
     private fun drawLoop(
@@ -329,15 +355,38 @@ class OrbitView @JvmOverloads constructor(
                     grabbedOrbIndex = hitOrb
                     val nx = (event.x - cx) / scaleEff
                     val ny = (event.y - cy) / scaleEff
-                    grabPrevAngle = sim.orbitalAngleFromScreen(nx, ny)
+                    grabPrevAngle = sim.orbitalAngleFromScreen(nx, ny, sim.orbs[hitOrb].planeIndex)
                     grabVel = 0f
                     lastGrabTime = event.eventTime
                     sim.endCameraDrag(0f, 0f, 0f)
                     sim.holdOrb(sim.orbs[hitOrb])
                 } else {
-                    val distCenter = hypot(event.x - cx, event.y - cy)
-                    tapPlanetCandidate = lastPlanetRadiusPx > 0f && distCenter <= lastPlanetRadiusPx
-                    sim.rotateBy(0f, 0f)
+                    tapPlanetCandidate = lastPlanetRadiusPx > 0f && distCenterPx <= lastPlanetRadiusPx
+                    if (tapPlanetCandidate) {
+                        sim.rotateBy(0f, 0f)
+                    } else {
+                        var bestPlane = -1
+                        var bestDist = Float.MAX_VALUE
+                        val threshold = maxOf(scaleEff * 0.05f, 48f)
+                        for (plane in 0..1) {
+                            for (i in 0 until sampleCount step 2) {
+                                val idx = (plane * sampleCount + i) * 2
+                                val sx = lastOrbitXY[idx]
+                                if (sx.isNaN()) continue
+                                val d = hypot(event.x - sx, event.y - lastOrbitXY[idx + 1])
+                                if (d <= threshold && d < bestDist) {
+                                    bestDist = d
+                                    bestPlane = plane
+                                }
+                            }
+                        }
+                        if (bestPlane >= 0) {
+                            grabbedPlaneIndex = bestPlane
+                            sim.rotatePlane(bestPlane, 0f, 0f)
+                        } else {
+                            sim.rotateBy(0f, 0f)
+                        }
+                    }
                 }
 
                 velocityTracker?.recycle()
@@ -347,6 +396,18 @@ class OrbitView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 tapPlanetCandidate = false
+                if (grabbedPlaneIndex >= 0) {
+                    val tracker = velocityTracker
+                    tracker?.computeCurrentVelocity(1000)
+                    val pvYaw = if (tracker != null && activePointerId >= 0) {
+                        tracker.getXVelocity(activePointerId) / maxOf(1, width) * PI.toFloat() * 1.2f
+                    } else 0f
+                    val pvPitch = if (tracker != null && activePointerId >= 0) {
+                        tracker.getYVelocity(activePointerId) / maxOf(1, height) * PI.toFloat() * 1.2f
+                    } else 0f
+                    sim.endPlaneDrag(grabbedPlaneIndex, pvYaw, pvPitch)
+                    grabbedPlaneIndex = -1
+                }
                 if (grabbedOrbIndex >= 0) {
                     sim.flingOrb(sim.orbs[grabbedOrbIndex], effectiveGrabVel(event.eventTime))
                     grabbedOrbIndex = -1
@@ -378,13 +439,26 @@ class OrbitView @JvmOverloads constructor(
                             lastY = event.getY(idx)
                         }
                     }
+                } else if (grabbedPlaneIndex >= 0) {
+                    if (activePointerId >= 0) {
+                        val idx = event.findPointerIndex(activePointerId)
+                        if (idx >= 0) {
+                            val curX = event.getX(idx)
+                            val curY = event.getY(idx)
+                            val dYaw = (curX - lastX) / maxOf(1, width) * PI.toFloat() * 1.2f
+                            val dPitch = (curY - lastY) / maxOf(1, height) * PI.toFloat() * 1.2f
+                            sim.rotatePlane(grabbedPlaneIndex, dYaw, dPitch)
+                            lastX = curX
+                            lastY = curY
+                        }
+                    }
                 } else if (grabbedOrbIndex >= 0) {
                     if (scaleEff > 0f && activePointerId >= 0) {
                         val idx = event.findPointerIndex(activePointerId)
                         if (idx >= 0) {
                             val nx = (event.getX(idx) - width / 2f) / scaleEff
                             val ny = (event.getY(idx) - height / 2f) / scaleEff
-                            val ang = sim.orbitalAngleFromScreen(nx, ny)
+                            val ang = sim.orbitalAngleFromScreen(nx, ny, sim.orbs[grabbedOrbIndex].planeIndex)
                             val delta = normalizeDelta(ang - grabPrevAngle)
                             sim.spinOrb(sim.orbs[grabbedOrbIndex], delta)
                             val now = event.eventTime
@@ -457,6 +531,21 @@ class OrbitView @JvmOverloads constructor(
                 val isTap = tapPlanetCandidate &&
                     event.eventTime - downTime < 250 &&
                     hypot(event.x - tapDownX, event.y - tapDownY) < 16f
+                val wasGrabbedPlane = grabbedPlaneIndex >= 0
+                if (wasGrabbedPlane && event.actionMasked == MotionEvent.ACTION_UP) {
+                    velocityTracker?.computeCurrentVelocity(1000)
+                    val pvYaw = if (activePointerId >= 0) {
+                        velocityTracker?.getXVelocity(activePointerId)?.div(maxOf(1, width))?.times(PI.toFloat() * 1.2f) ?: 0f
+                    } else 0f
+                    val pvPitch = if (activePointerId >= 0) {
+                        velocityTracker?.getYVelocity(activePointerId)?.div(maxOf(1, height))?.times(PI.toFloat() * 1.2f) ?: 0f
+                    } else 0f
+                    sim.endPlaneDrag(grabbedPlaneIndex, pvYaw, pvPitch)
+                    grabbedPlaneIndex = -1
+                } else if (wasGrabbedPlane) {
+                    sim.endPlaneDrag(grabbedPlaneIndex, 0f, 0f)
+                    grabbedPlaneIndex = -1
+                }
                 val wasGrabbed = grabbedOrbIndex >= 0
                 if (wasGrabbed) {
                     val vel = if (event.actionMasked == MotionEvent.ACTION_UP) effectiveGrabVel(event.eventTime) else 0f
@@ -465,7 +554,7 @@ class OrbitView @JvmOverloads constructor(
                 }
                 velocityTracker?.let { tracker ->
                     tracker.addMovement(event)
-                    if (event.actionMasked == MotionEvent.ACTION_UP && activePointerId >= 0 && !wasGrabbed) {
+                    if (event.actionMasked == MotionEvent.ACTION_UP && activePointerId >= 0 && !wasGrabbed && !wasGrabbedPlane) {
                         if (isTap) {
                             sim.toggleInversion()
                             sim.endCameraDrag(0f, 0f, 0f)

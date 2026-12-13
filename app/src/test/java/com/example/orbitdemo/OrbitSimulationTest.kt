@@ -33,8 +33,8 @@ class OrbitSimulationTest {
         repeat(37) { sim.update(1f / 60f) }
         for (orb in sim.orbs) {
             val (x, y, z) = sim.orbScenePoint(orb)
-            assertEquals(0f, y, 1e-6f)
-            assertEquals(orb.orbitRadius.toDouble(), hypot(x.toDouble(), z.toDouble()), 1e-5)
+            val dist3d = kotlin.math.sqrt(x * x + y * y + z * z)
+            assertEquals(orb.orbitRadius, dist3d, 1e-5f)
         }
     }
 
@@ -162,6 +162,80 @@ class OrbitSimulationTest {
     }
 
     @Test
+    fun defaultStateIsInvertedWithIntro() {
+        val sim = OrbitSimulation()
+        assertEquals(1f, sim.invertT, 1e-6f)
+        assertEquals(1f, sim.invertTarget, 1e-6f)
+        assertTrue(sim.introActive)
+        assertEquals(2.3f, sim.zoom, 1e-6f)
+        assertEquals(0.55f, sim.zoomTarget, 1e-6f)
+        sim.update(1f / 60f)
+        assertTrue(sim.zoom < 2.3f && sim.zoom > 0.55f)
+        repeat(80) { sim.update(0.05f) }
+        assertTrue(!sim.introActive)
+        assertEquals(0.55f, sim.zoom, 1e-3f)
+    }
+
+    @Test
+    fun pinchCancelsIntro() {
+        val sim = OrbitSimulation()
+        sim.pinchZoom(1f)
+        assertTrue(!sim.introActive)
+    }
+
+    @Test
+    fun orbitPlanesAutoRotateOppositeDirections() {
+        val sim = OrbitSimulation()
+        val yaw0Outer = sim.orbitPlanes[0].yaw
+        val yaw0Inner = sim.orbitPlanes[1].yaw
+        repeat(60) { sim.update(1f / 60f) }
+        var dOuter = sim.orbitPlanes[0].yaw - yaw0Outer
+        var dInner = sim.orbitPlanes[1].yaw - yaw0Inner
+        val tau = 2 * PI.toFloat()
+        if (dOuter > PI.toFloat()) dOuter -= tau
+        if (dOuter < -PI.toFloat()) dOuter += tau
+        if (dInner > PI.toFloat()) dInner -= tau
+        if (dInner < -PI.toFloat()) dInner += tau
+        assertTrue("dOuter=$dOuter", dOuter < -0.1f)
+        assertTrue("dInner=$dInner", dInner > 0.1f)
+    }
+
+    @Test
+    fun heldPlaneDoesNotAutoRotateButOtherDoes() {
+        val sim = OrbitSimulation()
+        sim.rotatePlane(0, 0f, 0f)
+        val yaw0 = sim.orbitPlanes[0].yaw
+        val yaw1 = sim.orbitPlanes[1].yaw
+        repeat(60) { sim.update(1f / 60f) }
+        assertEquals(yaw0, sim.orbitPlanes[0].yaw, 1e-6f)
+        assertTrue(sim.orbitPlanes[1].yaw != yaw1)
+    }
+
+    @Test
+    fun planePitchAndVelocityAreClamped() {
+        val sim = OrbitSimulation()
+        sim.rotatePlane(0, 0f, 10f)
+        assertEquals(1.2f, sim.orbitPlanes[0].pitch, 1e-6f)
+        sim.endPlaneDrag(0, 99f, -99f)
+        assertEquals(4f, sim.orbitPlanes[0].velYaw, 1e-6f)
+        assertEquals(-4f, sim.orbitPlanes[0].velPitch, 1e-6f)
+        assertTrue(!sim.orbitPlanes[0].held)
+    }
+
+    @Test
+    fun orbitalAngleRoundtripsWithRotatedPlane() {
+        val sim = OrbitSimulation()
+        sim.rotatePlane(0, 0.7f, 0.1f)
+        val orb = sim.orbs[0]
+        val scene = sim.orbScenePoint(orb)
+        val p = sim.projectPoint(scene.first, scene.second, scene.third)
+        val recovered = sim.orbitalAngleFromScreen(p.first / p.third, p.second / p.third, 0)
+        var diff = abs(recovered - orb.angle) % (2 * PI.toFloat())
+        if (diff > PI.toFloat()) diff = 2 * PI.toFloat() - diff
+        assertTrue("diff=$diff", diff < 1e-3f)
+    }
+
+    @Test
     fun ringTiltOscillatesWithinRange() {
         val sim = OrbitSimulation()
         var min = Float.MAX_VALUE
@@ -182,12 +256,15 @@ class OrbitSimulationTest {
         sim.pinchZoom(100f)
         assertEquals(2.4f, sim.zoomTarget, 1e-6f)
         sim.pinchZoom(0.001f)
-        assertEquals(0.55f, sim.zoomTarget, 1e-6f)
+        assertEquals(0.35f, sim.zoomTarget, 1e-6f)
 
         val sim2 = OrbitSimulation()
-        sim2.pinchZoom(2f)
+        repeat(80) { sim2.update(0.05f) }
+        assertTrue(!sim2.introActive)
+        assertEquals(0.55f, sim2.zoom, 0.01f)
+        sim2.pinchZoom(3.636f)
         sim2.update(1f / 60f)
-        assertTrue(sim2.zoom > 1f && sim2.zoom < 1.3f)
+        assertTrue(sim2.zoom > 0.55f && sim2.zoom < 1.0f)
         repeat(180) { sim2.update(1f / 60f) }
         assertEquals(2f, sim2.zoom, 0.01f)
     }
@@ -196,14 +273,14 @@ class OrbitSimulationTest {
     fun inversionTogglesAndAnimates() {
         val sim = OrbitSimulation()
         sim.toggleInversion()
-        assertEquals(1f, sim.invertTarget, 1e-6f)
+        assertEquals(0f, sim.invertTarget, 1e-6f)
         sim.update(1f / 60f)
-        assertTrue(sim.invertT > 0f && sim.invertT < 0.3f)
-        repeat(180) { sim.update(1f / 60f) }
-        assertEquals(1f, sim.invertT, 0.01f)
-        sim.toggleInversion()
+        assertTrue(sim.invertT > 0.7f && sim.invertT < 1f)
         repeat(180) { sim.update(1f / 60f) }
         assertEquals(0f, sim.invertT, 0.01f)
+        sim.toggleInversion()
+        repeat(180) { sim.update(1f / 60f) }
+        assertEquals(1f, sim.invertT, 0.01f)
     }
 
     @Test
