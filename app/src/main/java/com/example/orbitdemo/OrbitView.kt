@@ -278,9 +278,16 @@ class OrbitView @JvmOverloads constructor(
                         var delta = current - twistPrevAngle
                         while (delta > PI.toFloat()) delta -= 2 * PI.toFloat()
                         while (delta < -PI.toFloat()) delta += 2 * PI.toFloat()
-                        sim.rollBy(delta)
+                        sim.rollBy(-delta)
                     }
                     twistPrevAngle = current
+                    if (activePointerId >= 0) {
+                        val idx = event.findPointerIndex(activePointerId)
+                        if (idx >= 0) {
+                            lastX = event.getX(idx)
+                            lastY = event.getY(idx)
+                        }
+                    }
                 } else if (activePointerId >= 0) {
                     val idx = event.findPointerIndex(activePointerId)
                     if (idx >= 0) {
@@ -321,6 +328,15 @@ class OrbitView @JvmOverloads constructor(
                         activePointerId = -1
                         sim.endCameraDrag(0f, 0f, 0f)
                     }
+                } else if (event.pointerCount == 2) {
+                    // поднялся неактивный палец после twist: переякорить last на активный,
+                    // иначе следующий одно-пальцевый MOVE даст скачок от устаревшей точки
+                    val idx = if (activePointerId >= 0) event.findPointerIndex(activePointerId) else -1
+                    if (idx >= 0) {
+                        lastX = event.getX(idx)
+                        lastY = event.getY(idx)
+                    }
+                    velocityTracker?.clear()
                 }
                 if (event.pointerCount <= 2) twistPrevAngle = Float.NaN
                 return true

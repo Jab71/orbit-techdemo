@@ -134,6 +134,19 @@ class OrbitSimulationTest {
     }
 
     @Test
+    fun clockwiseTwistMovesRightPointDown() {
+        // Конвенция знака фикса ревью: View передаёт rollBy(-delta), где delta>0 —
+        // поворот пальцев по часовой стрелке в экранных координатах (Y вниз).
+        // Точка справа при этом должна уйти вниз экрана (screen y > 0).
+        val sim = OrbitSimulation()
+        sim.rotateBy(0f, -0.55f)
+        sim.rollBy(-(PI / 2).toFloat())
+        val p = sim.projectPoint(1f, 0f, 0f)
+        assertEquals(0f, p.first, 1e-4f)
+        assertEquals(1f, p.second, 1e-4f)
+    }
+
+    @Test
     fun ringTiltOscillatesWithinRange() {
         val sim = OrbitSimulation()
         var min = Float.MAX_VALUE
