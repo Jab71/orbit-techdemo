@@ -3,6 +3,7 @@ package com.example.orbitdemo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -18,64 +19,82 @@ class OrbitSimulationTest {
     }
 
     @Test
-    fun orbPositionStaysOnOrbitRadius() {
+    fun anglesStayWrappedAfterLongRun() {
+        val sim = OrbitSimulation()
+        repeat(2000) { sim.update(1f / 60f) }
+        for (orb in sim.orbs) {
+            assertTrue(orb.angle >= 0f && orb.angle < 2 * PI.toFloat())
+        }
+    }
+
+    @Test
+    fun orbScenePointStaysOnOrbitInXZPlane() {
         val sim = OrbitSimulation()
         repeat(37) { sim.update(1f / 60f) }
         for (orb in sim.orbs) {
-            val (x, y) = sim.orbPosition(orb)
-            val dist = hypot(x - sim.centerX, y - sim.centerY)
-            assertEquals(orb.orbitRadius, dist, 1e-5f)
+            val (x, y, z) = sim.orbScenePoint(orb)
+            assertEquals(0f, y, 1e-6f)
+            assertEquals(orb.orbitRadius.toDouble(), hypot(x.toDouble(), z.toDouble()), 1e-5)
         }
     }
 
     @Test
-    fun dragSmoothsInsteadOfTeleporting() {
+    fun projectPointIdentityCamera() {
         val sim = OrbitSimulation()
-        sim.dragTo(0.3f, 0f)
-        sim.update(1f / 60f)
-        assertTrue(sim.centerX > 0f)
-        assertTrue(sim.centerX < 0.1f)
-        repeat(240) { sim.update(1f / 60f) }
-        assertEquals(0.3f, sim.centerX, 0.002f)
+        sim.rotateBy(0f, -0.55f)
+        sim.rollBy(0f)
+        val px = sim.projectPoint(1f, 0f, 0f)
+        assertEquals(1f, px.first, 1e-5f)
+        assertEquals(0f, px.second, 1e-5f)
+        assertEquals(1f, px.third, 1e-5f)
+        val py = sim.projectPoint(0f, 1f, 0f)
+        assertEquals(0f, py.first, 1e-5f)
+        assertEquals(-1f, py.second, 1e-5f)
     }
 
     @Test
-    fun dragTargetIsClamped() {
+    fun yaw90MovesXToMinusZ() {
         val sim = OrbitSimulation()
-        sim.dragTo(10f, -10f)
-        repeat(180) { sim.update(1f / 60f) }
-        assertTrue(sim.centerX <= 0.35f + 0.002f)
-        assertTrue(sim.centerY >= -0.35f - 0.002f)
+        sim.rotateBy((PI / 2).toFloat(), -0.55f)
+        val p = sim.projectPoint(1f, 0f, 0f)
+        assertEquals(0f, p.first, 1e-4f)
+        assertTrue(p.third < 0.9f)
     }
 
     @Test
-    fun springReturnsCenterAfterFling() {
+    fun pitchIsClamped() {
         val sim = OrbitSimulation()
-        sim.dragTo(0.3f, 0f)
-        repeat(120) { sim.update(1f / 60f) }
-        sim.endDrag(1.5f, 0f)
-        repeat(240) { sim.update(1f / 60f) }
-        assertTrue(abs(sim.centerX) < 0.05f)
+        sim.rotateBy(0f, 10f)
+        assertEquals(1.45f, sim.pitch, 1e-6f)
+        sim.rotateBy(0f, -10f)
+        assertEquals(-1.45f, sim.pitch, 1e-6f)
     }
 
     @Test
-    fun strongFlingStaysBounded() {
+    fun rollWrapsAround() {
         val sim = OrbitSimulation()
-        sim.endDrag(3f, 3f)
-        var maxAbs = 0f
-        repeat(240) {
-            sim.update(1f / 60f)
-            maxAbs = maxOf(maxAbs, abs(sim.centerX), abs(sim.centerY))
-        }
-        assertTrue("maxAbs=$maxAbs", maxAbs <= 0.451f)
+        sim.rollBy(7f)
+        assertTrue(sim.roll >= 0f && sim.roll < 2 * PI.toFloat())
+        assertEquals(7f - 2 * PI.toFloat(), sim.roll, 1e-4f)
     }
 
     @Test
-    fun flingMovesCenterImmediately() {
+    fun cameraFlingDecays() {
         val sim = OrbitSimulation()
-        sim.endDrag(2f, 0f)
+        sim.endCameraDrag(2f, 0f, 0f)
         sim.update(0.1f)
-        assertTrue(sim.centerX > 0.05f)
+        assertTrue(sim.yaw > 0.05f)
+        repeat(240) { sim.update(1f / 60f) }
+        assertTrue(abs(sim.velYaw) < 0.05f)
+    }
+
+    @Test
+    fun cameraVelocityIsClamped() {
+        val sim = OrbitSimulation()
+        sim.endCameraDrag(99f, -99f, 99f)
+        assertEquals(4f, sim.velYaw, 1e-6f)
+        assertEquals(-4f, sim.velPitch, 1e-6f)
+        assertEquals(4f, sim.velRoll, 1e-6f)
     }
 
     @Test
@@ -85,6 +104,33 @@ class OrbitSimulationTest {
         val before = orb.angle
         sim.update(10f)
         assertEquals(before + orb.angularSpeed * 0.05f, orb.angle, 1e-4f)
+    }
+
+    @Test
+    fun fitScaleKeepsSceneInsideFrame() {
+        val sim = OrbitSimulation()
+        sim.rotateBy(0.7f, 0.5f)
+        sim.rollBy(0.4f)
+        val pts = mutableListOf<Triple<Float, Float, Float>>()
+        for (i in 0 until 72) {
+            val a = i / 72f * 2 * PI.toFloat()
+            pts += sim.projectPoint(kotlin.math.cos(a) * 0.82f, 0f, kotlin.math.sin(a) * 0.82f)
+            pts += sim.projectPoint(sim.ringPoint(a).first, sim.ringPoint(a).second, sim.ringPoint(a).third)
+        }
+        val maxX = pts.maxOf { abs(it.first) }
+        val maxY = pts.maxOf { abs(it.second) }
+        val scale = OrbitSimulation.fitScale(maxX, maxY, 1000f, 2000f)
+        for (p in pts) {
+            assertTrue(abs(p.first * scale) <= 420f + 0.01f)
+            assertTrue(abs(p.second * scale) <= 840f + 0.01f)
+        }
+    }
+
+    @Test
+    fun motionBlurLengthScalesAndCaps() {
+        assertEquals(0f, OrbitSimulation.motionBlurLength(0f, 50f), 1e-6f)
+        assertEquals(4.5f, OrbitSimulation.motionBlurLength(100f, 50f), 1e-5f)
+        assertEquals(110f, OrbitSimulation.motionBlurLength(10000f, 50f), 1e-4f)
     }
 
     @Test

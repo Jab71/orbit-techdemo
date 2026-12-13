@@ -6,12 +6,12 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Чистая симуляция технодемки: углы спутников, смещение центра системы,
- * инерция после отпускания пальца и пружина к центру экрана.
+ * Чистая симуляция технодемки: спутники на орбитах в плоскости XZ,
+ * псевдо-3D камера (yaw вокруг Y, pitch вокруг X, roll вокруг Z),
+ * перспективная проекция и инерция камеры после флинга.
  *
- * Все величины — в долях половины меньшей стороны экрана:
- * внешняя орбита 0.82, внутренняя 0.60, центр ограничен ±0.35 (цель драга)
- * и жёстко ±0.45 (предел смещения при флинге).
+ * Единицы сцены — доли половины меньшей стороны экрана:
+ * внешняя орбита 0.82, внутренняя 0.60, планета 0.256, кольцо 0.47×0.14.
  */
 class OrbitSimulation {
 
@@ -30,79 +30,131 @@ class OrbitSimulation {
         Orb(0.60f, 5.3f, 1.1f, 0.085f)
     )
 
-    var centerX: Float = 0f
+    var yaw: Float = 0f
         private set
-    var centerY: Float = 0f
+    var pitch: Float = 0.55f
         private set
-    var velocityX: Float = 0f
+    var roll: Float = 0f
         private set
-    var velocityY: Float = 0f
+    var velYaw: Float = 0f
         private set
-    var isDragging: Boolean = false
+    var velPitch: Float = 0f
+        private set
+    var velRoll: Float = 0f
+        private set
+    var isDraggingCamera: Boolean = false
         private set
 
     private var elapsed: Float = 0f
 
-    /** Наклон кольца планеты: медленно покачивается вокруг -0.30 рад. */
+    /** Наклон плоскости кольца планеты: медленно покачивается вокруг -0.30 рад. */
     val ringTilt: Float
         get() = -0.30f + 0.07f * sin(elapsed * 0.8f)
-
-    private var targetX: Float = 0f
-    private var targetY: Float = 0f
 
     fun update(dtSeconds: Float) {
         val dt = dtSeconds.coerceIn(0f, 0.05f)
         if (dt == 0f) return
         elapsed += dt
+        val period = TAU / 0.8f
+        if (elapsed >= period) elapsed -= period
 
-        val speed = sqrt(velocityX * velocityX + velocityY * velocityY)
-        val boost = 1f + minOf(1f, speed * 0.8f)
+        val velMag = sqrt(velYaw * velYaw + velPitch * velPitch + velRoll * velRoll)
+        val boost = 1f + minOf(1f, velMag * 0.25f)
         for (orb in orbs) {
-            orb.angle += orb.angularSpeed * boost * dt
+            orb.angle = normalizeAngle(orb.angle + orb.angularSpeed * boost * dt)
         }
 
-        if (isDragging) {
-            val f = 1f - exp(-14f * dt)
-            centerX += (targetX - centerX) * f
-            centerY += (targetY - centerY) * f
-            velocityX = 0f
-            velocityY = 0f
-        } else {
-            val accelX = -SPRING_K * centerX - SPRING_DAMPING * velocityX
-            val accelY = -SPRING_K * centerY - SPRING_DAMPING * velocityY
-            velocityX += accelX * dt
-            velocityY += accelY * dt
-            centerX += velocityX * dt
-            centerY += velocityY * dt
-            targetX = centerX
-            targetY = centerY
+        if (!isDraggingCamera) {
+            yaw = normalizeAngle(yaw + velYaw * dt)
+            pitch += velPitch * dt
+            if (pitch > PITCH_LIMIT) {
+                pitch = PITCH_LIMIT
+                velPitch = 0f
+            } else if (pitch < -PITCH_LIMIT) {
+                pitch = -PITCH_LIMIT
+                velPitch = 0f
+            }
+            roll = normalizeAngle(roll + velRoll * dt)
+            val decay = exp(-1.6f * dt)
+            velYaw *= decay
+            velPitch *= decay
+            velRoll *= decay
         }
-
-        centerX = centerX.coerceIn(-MAX_CENTER, MAX_CENTER)
-        centerY = centerY.coerceIn(-MAX_CENTER, MAX_CENTER)
     }
 
-    fun dragTo(x: Float, y: Float) {
-        targetX = x.coerceIn(-TARGET_LIMIT, TARGET_LIMIT)
-        targetY = y.coerceIn(-TARGET_LIMIT, TARGET_LIMIT)
-        isDragging = true
+    fun rotateBy(dYaw: Float, dPitch: Float) {
+        yaw = normalizeAngle(yaw + dYaw)
+        pitch = (pitch + dPitch).coerceIn(-PITCH_LIMIT, PITCH_LIMIT)
+        velYaw = 0f
+        velPitch = 0f
+        isDraggingCamera = true
     }
 
-    fun endDrag(velocityX: Float, velocityY: Float) {
-        isDragging = false
-        this.velocityX = velocityX.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
-        this.velocityY = velocityY.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
+    fun rollBy(dRoll: Float) {
+        roll = normalizeAngle(roll + dRoll)
+        velRoll = 0f
     }
 
-    fun orbPosition(orb: Orb): Pair<Float, Float> =
-        (centerX + cos(orb.angle) * orb.orbitRadius) to
-            (centerY + sin(orb.angle) * orb.orbitRadius)
+    fun endCameraDrag(vYaw: Float, vPitch: Float, vRoll: Float) {
+        isDraggingCamera = false
+        velYaw = vYaw.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
+        velPitch = vPitch.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
+        velRoll = vRoll.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
+    }
+
+    fun orbScenePoint(orb: Orb): Triple<Float, Float, Float> =
+        Triple(cos(orb.angle) * orb.orbitRadius, 0f, sin(orb.angle) * orb.orbitRadius)
+
+    fun ringPoint(angleRad: Float): Triple<Float, Float, Float> {
+        val tilt = ringTilt
+        return Triple(
+            cos(angleRad) * RING_A,
+            sin(angleRad) * RING_A * sin(tilt),
+            sin(angleRad) * RING_A * cos(tilt)
+        )
+    }
+
+    /**
+     * Проекция точки сцены в экранные нормализованные координаты:
+     * повороты yaw (Y) → pitch (X) → roll (Z), перспектива 3.4/(3.4−z).
+     * Возвращает (x·persp, −y·persp, persp) — y уже перевёрнут под экран.
+     */
+    fun projectPoint(x: Float, y: Float, z: Float): Triple<Float, Float, Float> {
+        val cyw = cos(yaw); val syw = sin(yaw)
+        val x1 = x * cyw + z * syw
+        val z1 = -x * syw + z * cyw
+        val cp = cos(pitch); val sp = sin(pitch)
+        val y2 = y * cp - z1 * sp
+        val z2 = y * sp + z1 * cp
+        val cr = cos(roll); val sr = sin(roll)
+        val x3 = x1 * cr - y2 * sr
+        val y3 = x1 * sr + y2 * cr
+        val persp = CAMERA_DIST / (CAMERA_DIST - z2)
+        return Triple(x3 * persp, -y3 * persp, persp)
+    }
 
     companion object {
-        private const val TARGET_LIMIT = 0.35f
-        private const val MAX_CENTER = 0.45f
-        private const val MAX_VELOCITY = 3.0f
-        private const val SPRING_K = 7.0f
-        private const val SPRING_DAMPING = 3.4f
+        const val CAMERA_DIST = 3.4f
+        const val PITCH_LIMIT = 1.45f
+        const val RING_A = 0.47f
+
+        private const val MAX_VELOCITY = 4.0f
+        private const val TAU = 6.2831855f
+
+        fun normalizeAngle(a: Float): Float {
+            var r = a % TAU
+            if (r < 0f) r += TAU
+            return r
+        }
+
+        /** Масштаб px на единицу сцены, чтобы проекция не выходила за 84% кадра. */
+        fun fitScale(maxAbsX: Float, maxAbsY: Float, width: Float, height: Float): Float {
+            if (maxAbsX <= 0f || maxAbsY <= 0f) return 1f
+            return minOf(0.42f * width / maxAbsX, 0.42f * height / maxAbsY)
+        }
+
+        /** Длина штриха motion blur в px: пропорциональна скорости, с потолком. */
+        fun motionBlurLength(speedPxPerSec: Float, diameterPx: Float): Float =
+            minOf(speedPxPerSec * 0.045f, diameterPx * 2.2f).coerceAtLeast(0f)
     }
 }
