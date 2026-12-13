@@ -20,7 +20,8 @@ class OrbitSimulation {
         var angle: Float,
         val angularSpeed: Float,
         val size: Float,
-        var extraAngleVel: Float = 0f
+        var extraAngleVel: Float = 0f,
+        var isHeld: Boolean = false
     )
 
     val orbs: List<Orb> = listOf(
@@ -77,8 +78,9 @@ class OrbitSimulation {
         val boost = 1f + minOf(1f, velMag * 0.25f)
         val extraDecay = exp(-1.4f * dt)
         for (orb in orbs) {
+            val baseSpeed = if (orb.isHeld) 0f else orb.angularSpeed * boost
             orb.angle = normalizeAngle(
-                orb.angle + (orb.angularSpeed * boost + orb.extraAngleVel) * dt
+                orb.angle + (baseSpeed + orb.extraAngleVel) * dt
             )
             orb.extraAngleVel *= extraDecay
             if (kotlin.math.abs(orb.extraAngleVel) < 0.001f) orb.extraAngleVel = 0f
@@ -135,7 +137,20 @@ class OrbitSimulation {
         orb.extraAngleVel = 0f
     }
 
+    fun holdOrb(orb: Orb) {
+        orb.isHeld = true
+        orb.extraAngleVel = 0f
+    }
+
+    fun releaseAllHeld() {
+        for (orb in orbs) {
+            orb.isHeld = false
+            orb.extraAngleVel = 0f
+        }
+    }
+
     fun flingOrb(orb: Orb, extraVel: Float) {
+        orb.isHeld = false
         orb.extraAngleVel = extraVel.coerceIn(-6f, 6f)
     }
 

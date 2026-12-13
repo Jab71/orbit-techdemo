@@ -147,6 +147,21 @@ class OrbitSimulationTest {
     }
 
     @Test
+    fun heldOrbDoesNotAdvanceByBaseSpeed() {
+        val sim = OrbitSimulation()
+        val orb = sim.orbs[0]
+        val before = orb.angle
+        sim.holdOrb(orb)
+        repeat(20) { sim.update(0.05f) }
+        assertEquals(before, orb.angle, 1e-6f)
+        sim.spinOrb(orb, 0.3f)
+        assertEquals(before + 0.3f, orb.angle, 1e-5f)
+        assertTrue(orb.isHeld)
+        sim.flingOrb(orb, 2f)
+        assertTrue(!orb.isHeld)
+    }
+
+    @Test
     fun ringTiltOscillatesWithinRange() {
         val sim = OrbitSimulation()
         var min = Float.MAX_VALUE

@@ -63,6 +63,7 @@ class OrbitView @JvmOverloads constructor(
     private val prevSatXY = FloatArray(10) { Float.NaN }
     private val lastSatXY = FloatArray(10) { Float.NaN }
     private val lastSatDiameter = FloatArray(5)
+    private val lastSatFar = BooleanArray(5)
     private var lastPlanetRadiusPx: Float = 0f
 
     private var lastFrameNanos: Long = 0L
@@ -113,6 +114,7 @@ class OrbitView @JvmOverloads constructor(
         prevSatXY.fill(Float.NaN)
         lastSatXY.fill(Float.NaN)
         sim.endCameraDrag(0f, 0f, 0f)
+        sim.releaseAllHeld()
         super.onDetachedFromWindow()
     }
 
@@ -234,6 +236,7 @@ class OrbitView @JvmOverloads constructor(
             val scene = sim.orbScenePoint(orb)
             val p = sim.projectPoint(scene.first, scene.second, scene.third)
             val isFar = p.third < 1f
+            lastSatFar[index] = isFar
             if (isFar != far) return@forEachIndexed
 
             val x = sx(p.first)
@@ -282,6 +285,9 @@ class OrbitView @JvmOverloads constructor(
 
     private fun effectiveScale(): Float = fitScaleCurrent * sim.zoom
 
+    private fun effectiveGrabVel(now: Long): Float =
+        if (now - lastGrabTime > 100) 0f else grabVel
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val scaleEff = effectiveScale()
         when (event.actionMasked) {
@@ -302,10 +308,13 @@ class OrbitView @JvmOverloads constructor(
                 val cy = height / 2f
                 var hitOrb = -1
                 var hitDist = Float.MAX_VALUE
+                val distCenterPx = hypot(event.x - cx, event.y - cy)
                 if (scaleEff > 0f) {
                     for (i in sim.orbs.indices) {
                         val sx = lastSatXY[i * 2]
                         if (sx.isNaN()) continue
+                        // невидимый спутник за планетой не перехватывает тап по планете
+                        if (lastSatFar[i] && distCenterPx <= lastPlanetRadiusPx) continue
                         val sy = lastSatXY[i * 2 + 1]
                         val d = hypot(event.x - sx, event.y - sy)
                         val threshold = maxOf(lastSatDiameter[i] * 0.9f, 40f)
@@ -324,7 +333,7 @@ class OrbitView @JvmOverloads constructor(
                     grabVel = 0f
                     lastGrabTime = event.eventTime
                     sim.endCameraDrag(0f, 0f, 0f)
-                    sim.spinOrb(sim.orbs[hitOrb], 0f)
+                    sim.holdOrb(sim.orbs[hitOrb])
                 } else {
                     val distCenter = hypot(event.x - cx, event.y - cy)
                     tapPlanetCandidate = lastPlanetRadiusPx > 0f && distCenter <= lastPlanetRadiusPx
@@ -337,8 +346,9 @@ class OrbitView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                tapPlanetCandidate = false
                 if (grabbedOrbIndex >= 0) {
-                    sim.flingOrb(sim.orbs[grabbedOrbIndex], grabVel)
+                    sim.flingOrb(sim.orbs[grabbedOrbIndex], effectiveGrabVel(event.eventTime))
                     grabbedOrbIndex = -1
                 }
                 velocityTracker?.addMovement(event)
@@ -379,7 +389,9 @@ class OrbitView @JvmOverloads constructor(
                             sim.spinOrb(sim.orbs[grabbedOrbIndex], delta)
                             val now = event.eventTime
                             val dtSec = (now - lastGrabTime) / 1000f
-                            if (dtSec > 0.001f) {
+                            if (dtSec > 0.25f) {
+                                grabVel = delta / dtSec
+                            } else if (dtSec > 0.001f) {
                                 grabVel = grabVel * 0.6f + (delta / dtSec) * 0.4f
                             }
                             grabPrevAngle = ang
@@ -447,7 +459,7 @@ class OrbitView @JvmOverloads constructor(
                     hypot(event.x - tapDownX, event.y - tapDownY) < 16f
                 val wasGrabbed = grabbedOrbIndex >= 0
                 if (wasGrabbed) {
-                    val vel = if (event.actionMasked == MotionEvent.ACTION_UP) grabVel else 0f
+                    val vel = if (event.actionMasked == MotionEvent.ACTION_UP) effectiveGrabVel(event.eventTime) else 0f
                     sim.flingOrb(sim.orbs[grabbedOrbIndex], vel)
                     grabbedOrbIndex = -1
                 }
