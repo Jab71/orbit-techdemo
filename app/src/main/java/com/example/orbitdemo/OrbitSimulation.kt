@@ -309,6 +309,11 @@ class OrbitSimulation {
             return normalizeAngle(kotlin.math.atan2(dir.third, dir.first))
         }
         val t = -center.second / dir.second
+        if (t < 0f) {
+            // пересечение за камерой (точка за горизонтом плоскости):
+            // предельный угол луча, без переворота на π
+            return normalizeAngle(kotlin.math.atan2(dir.third, dir.first))
+        }
         val px = center.first + dir.first * t
         val pz = center.third + dir.third * t
         return normalizeAngle(kotlin.math.atan2(pz, px))

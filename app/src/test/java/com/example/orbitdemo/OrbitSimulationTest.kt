@@ -236,6 +236,23 @@ class OrbitSimulationTest {
     }
 
     @Test
+    fun orbitalAngleDoesNotFlipBeyondHorizon() {
+        val sim = OrbitSimulation()
+        var prev: Float? = null
+        for (syI in 1..16) {
+            val sy = -0.8f - syI * 0.1f
+            val a = sim.orbitalAngleFromScreen(0f, sy, 1)
+            val p = prev
+            if (p != null) {
+                var d = abs(a - p) % (2 * PI.toFloat())
+                if (d > PI.toFloat()) d = 2 * PI.toFloat() - d
+                assertTrue("sy=$sy jump=$d", d < 0.5f)
+            }
+            prev = a
+        }
+    }
+
+    @Test
     fun ringTiltOscillatesWithinRange() {
         val sim = OrbitSimulation()
         var min = Float.MAX_VALUE

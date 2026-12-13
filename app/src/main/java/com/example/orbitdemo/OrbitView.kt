@@ -328,6 +328,7 @@ class OrbitView @JvmOverloads constructor(
                 twistPrevAngle = Float.NaN
                 pinchPrevSpan = 0f
                 grabbedOrbIndex = -1
+                grabbedPlaneIndex = -1
                 tapPlanetCandidate = false
 
                 val cx = width / 2f
@@ -382,6 +383,7 @@ class OrbitView @JvmOverloads constructor(
                         }
                         if (bestPlane >= 0) {
                             grabbedPlaneIndex = bestPlane
+                            sim.endCameraDrag(0f, 0f, 0f)
                             sim.rotatePlane(bestPlane, 0f, 0f)
                         } else {
                             sim.rotateBy(0f, 0f)
@@ -398,6 +400,7 @@ class OrbitView @JvmOverloads constructor(
                 tapPlanetCandidate = false
                 if (grabbedPlaneIndex >= 0) {
                     val tracker = velocityTracker
+                    tracker?.addMovement(event)
                     tracker?.computeCurrentVelocity(1000)
                     val pvYaw = if (tracker != null && activePointerId >= 0) {
                         tracker.getXVelocity(activePointerId) / maxOf(1, width) * PI.toFloat() * 1.2f
@@ -533,6 +536,7 @@ class OrbitView @JvmOverloads constructor(
                     hypot(event.x - tapDownX, event.y - tapDownY) < 16f
                 val wasGrabbedPlane = grabbedPlaneIndex >= 0
                 if (wasGrabbedPlane && event.actionMasked == MotionEvent.ACTION_UP) {
+                    velocityTracker?.addMovement(event)
                     velocityTracker?.computeCurrentVelocity(1000)
                     val pvYaw = if (activePointerId >= 0) {
                         velocityTracker?.getXVelocity(activePointerId)?.div(maxOf(1, width))?.times(PI.toFloat() * 1.2f) ?: 0f
