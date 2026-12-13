@@ -19,7 +19,8 @@ class OrbitSimulation {
         val orbitRadius: Float,
         var angle: Float,
         val angularSpeed: Float,
-        val size: Float
+        val size: Float,
+        var extraAngleVel: Float = 0f
     )
 
     val orbs: List<Orb> = listOf(
@@ -44,6 +45,14 @@ class OrbitSimulation {
         private set
     var isDraggingCamera: Boolean = false
         private set
+    var zoom: Float = 1f
+        private set
+    var zoomTarget: Float = 1f
+        private set
+    var invertT: Float = 0f
+        private set
+    var invertTarget: Float = 0f
+        private set
 
     private var elapsed: Float = 0f
 
@@ -58,10 +67,21 @@ class OrbitSimulation {
         val period = TAU / 0.8f
         if (elapsed >= period) elapsed -= period
 
+        val smoothF = 1f - exp(-10f * dt)
+        zoom += (zoomTarget - zoom) * smoothF
+        if (kotlin.math.abs(zoomTarget - zoom) < 0.0005f) zoom = zoomTarget
+        invertT += (invertTarget - invertT) * smoothF
+        if (kotlin.math.abs(invertTarget - invertT) < 0.0005f) invertT = invertTarget
+
         val velMag = sqrt(velYaw * velYaw + velPitch * velPitch + velRoll * velRoll)
         val boost = 1f + minOf(1f, velMag * 0.25f)
+        val extraDecay = exp(-1.4f * dt)
         for (orb in orbs) {
-            orb.angle = normalizeAngle(orb.angle + orb.angularSpeed * boost * dt)
+            orb.angle = normalizeAngle(
+                orb.angle + (orb.angularSpeed * boost + orb.extraAngleVel) * dt
+            )
+            orb.extraAngleVel *= extraDecay
+            if (kotlin.math.abs(orb.extraAngleVel) < 0.001f) orb.extraAngleVel = 0f
         }
 
         if (!isDraggingCamera) {
@@ -100,6 +120,60 @@ class OrbitSimulation {
         velYaw = vYaw.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
         velPitch = vPitch.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
         velRoll = vRoll.coerceIn(-MAX_VELOCITY, MAX_VELOCITY)
+    }
+
+    fun pinchZoom(factor: Float) {
+        zoomTarget = (zoomTarget * factor).coerceIn(0.55f, 2.4f)
+    }
+
+    fun toggleInversion() {
+        invertTarget = if (invertTarget < 0.5f) 1f else 0f
+    }
+
+    fun spinOrb(orb: Orb, dAngle: Float) {
+        orb.angle = normalizeAngle(orb.angle + dAngle)
+        orb.extraAngleVel = 0f
+    }
+
+    fun flingOrb(orb: Orb, extraVel: Float) {
+        orb.extraAngleVel = extraVel.coerceIn(-6f, 6f)
+    }
+
+    /**
+     * Орбитальный угол точки на экране (нормализованные sx, sy вниз)
+     * обратными поворотами камеры: roll⁻¹ → pitch⁻¹ → yaw⁻¹.
+     */
+    fun orbitalAngleFromScreen(sx: Float, sy: Float): Float {
+        // Луч камеры в её координатах: (sx, -sy, -DIST); обратные повороты
+        // roll⁻¹ → pitch⁻¹ → yaw⁻¹ дают направление в сцене, центр камеры в сцене —
+        // те же обратные повороты вектора (0, 0, DIST). Точка — пересечение луча с плоскостью y=0.
+        var dx = sx
+        var dy = -sy
+        var dz = -CAMERA_DIST
+        val cr = cos(roll); val sr = sin(roll)
+        var tx = dx * cr + dy * sr
+        var ty = -dx * sr + dy * cr
+        dx = tx; dy = ty
+        val cp = cos(pitch); val sp = sin(pitch)
+        ty = dy * cp + dz * sp
+        var tz = -dy * sp + dz * cp
+        dy = ty; dz = tz
+        val cyw = cos(yaw); val syw = sin(yaw)
+        tx = dx * cyw - dz * syw
+        tz = dx * syw + dz * cyw
+        dx = tx; dz = tz
+
+        val camY = CAMERA_DIST * sp
+        val camX = -CAMERA_DIST * cp * syw
+        val camZ = CAMERA_DIST * cp * cyw
+
+        if (kotlin.math.abs(dy) < 1e-6f) {
+            return normalizeAngle(kotlin.math.atan2(dz, dx))
+        }
+        val t = -camY / dy
+        val px = camX + dx * t
+        val pz = camZ + dz * t
+        return normalizeAngle(kotlin.math.atan2(pz, px))
     }
 
     fun orbScenePoint(orb: Orb): Triple<Float, Float, Float> =

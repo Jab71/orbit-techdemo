@@ -160,4 +160,72 @@ class OrbitSimulationTest {
         assertTrue(max <= -0.229f)
         assertTrue(max - min > 0.05f)
     }
+
+    @Test
+    fun zoomClampsAndSmooths() {
+        val sim = OrbitSimulation()
+        sim.pinchZoom(100f)
+        assertEquals(2.4f, sim.zoomTarget, 1e-6f)
+        sim.pinchZoom(0.001f)
+        assertEquals(0.55f, sim.zoomTarget, 1e-6f)
+
+        val sim2 = OrbitSimulation()
+        sim2.pinchZoom(2f)
+        sim2.update(1f / 60f)
+        assertTrue(sim2.zoom > 1f && sim2.zoom < 1.3f)
+        repeat(180) { sim2.update(1f / 60f) }
+        assertEquals(2f, sim2.zoom, 0.01f)
+    }
+
+    @Test
+    fun inversionTogglesAndAnimates() {
+        val sim = OrbitSimulation()
+        sim.toggleInversion()
+        assertEquals(1f, sim.invertTarget, 1e-6f)
+        sim.update(1f / 60f)
+        assertTrue(sim.invertT > 0f && sim.invertT < 0.3f)
+        repeat(180) { sim.update(1f / 60f) }
+        assertEquals(1f, sim.invertT, 0.01f)
+        sim.toggleInversion()
+        repeat(180) { sim.update(1f / 60f) }
+        assertEquals(0f, sim.invertT, 0.01f)
+    }
+
+    @Test
+    fun spinOrbMovesAngleAndClearsExtraVelocity() {
+        val sim = OrbitSimulation()
+        val orb = sim.orbs[0]
+        sim.flingOrb(orb, 2f)
+        sim.spinOrb(orb, 0.5f)
+        assertEquals(0f, orb.extraAngleVel, 1e-6f)
+        assertEquals(1.3f, orb.angle, 1e-5f)
+    }
+
+    @Test
+    fun flingOrbOutrunsBaseSpeedAndDecays() {
+        val sim = OrbitSimulation()
+        val orb = sim.orbs[0]
+        val before = orb.angle
+        sim.flingOrb(orb, 3f)
+        repeat(30) { sim.update(1f / 60f) }
+        var delta = orb.angle - before
+        val tau = 2 * PI.toFloat()
+        if (delta < 0f) delta += tau
+        assertTrue("delta=$delta", delta > 1.1f && delta < 1.6f)
+        assertTrue(abs(orb.extraAngleVel) < 1.7f)
+    }
+
+    @Test
+    fun orbitalAngleRoundtripsThroughProjection() {
+        val sim = OrbitSimulation()
+        sim.rotateBy(0.6f, 0.25f)
+        sim.rollBy(0.4f)
+        val orb = sim.orbs[1]
+        val scene = sim.orbScenePoint(orb)
+        val p = sim.projectPoint(scene.first, scene.second, scene.third)
+        val recovered = sim.orbitalAngleFromScreen(p.first / p.third, p.second / p.third)
+        var diff = abs(recovered - orb.angle) % (2 * PI.toFloat())
+        if (diff > PI.toFloat()) diff = 2 * PI.toFloat() - diff
+        assertTrue("diff=$diff", diff < 1e-3f)
+    }
 }

@@ -18,9 +18,9 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
- * Псевдо-3D рендер технодемки в полном разрешении экрана: без битмапов,
- * проекция и масштаб считаются каждый кадр по размеру окна.
- * Жесты: 1 палец — yaw/pitch камеры, 2 пальца twist — roll, флинг — инерция.
+ * Псевдо-3D рендер технодемки в полном разрешении экрана.
+ * Жесты: 1 палец — yaw/pitch камеры, 2 пальца — pinch-зум и twist-roll,
+ * захват спутника пальцем — его вращение по орбите, тап по планете — инверсия.
  */
 class OrbitView @JvmOverloads constructor(
     context: Context,
@@ -33,29 +33,25 @@ class OrbitView @JvmOverloads constructor(
     private val bgPaint = Paint().apply { color = Color.rgb(4, 4, 8) }
     private val orbitOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.argb(190, 255, 255, 255)
     }
     private val orbitInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.argb(150, 255, 255, 255)
     }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.WHITE
         strokeCap = Paint.Cap.ROUND
     }
-    private val whitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    private val blurPaints: List<Paint> = listOf(80, 55, 32, 16).map { alpha ->
+    private val whitePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val blurAlphas = intArrayOf(80, 55, 32, 16)
+    private val blurPaints: List<Paint> = blurAlphas.map {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = Color.argb(alpha, 255, 255, 255)
             strokeCap = Paint.Cap.ROUND
         }
     }
 
     private val orbitPath = Path()
 
-    // сэмплы окружностей (72 точки), пересчитываются каждый кадр в проекции
     private val sampleCount = 72
     private val outerXY = FloatArray(sampleCount * 2)
     private val innerXY = FloatArray(sampleCount * 2)
@@ -65,6 +61,9 @@ class OrbitView @JvmOverloads constructor(
     private var fitScaleCurrent: Float = 0f
     private var lastDt: Float = 0f
     private val prevSatXY = FloatArray(10) { Float.NaN }
+    private val lastSatXY = FloatArray(10) { Float.NaN }
+    private val lastSatDiameter = FloatArray(5)
+    private var lastPlanetRadiusPx: Float = 0f
 
     private var lastFrameNanos: Long = 0L
     private val frameCallback = object : Choreographer.FrameCallback {
@@ -84,6 +83,16 @@ class OrbitView @JvmOverloads constructor(
     private var lastX: Float = 0f
     private var lastY: Float = 0f
     private var twistPrevAngle: Float = Float.NaN
+    private var pinchPrevSpan: Float = 0f
+
+    private var grabbedOrbIndex: Int = -1
+    private var grabPrevAngle: Float = 0f
+    private var grabVel: Float = 0f
+    private var lastGrabTime: Long = 0L
+    private var tapPlanetCandidate: Boolean = false
+    private var downTime: Long = 0L
+    private var tapDownX: Float = 0f
+    private var tapDownY: Float = 0f
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -98,21 +107,40 @@ class OrbitView @JvmOverloads constructor(
         velocityTracker = null
         activePointerId = -1
         twistPrevAngle = Float.NaN
+        pinchPrevSpan = 0f
+        grabbedOrbIndex = -1
+        tapPlanetCandidate = false
         prevSatXY.fill(Float.NaN)
+        lastSatXY.fill(Float.NaN)
         sim.endCameraDrag(0f, 0f, 0f)
         super.onDetachedFromWindow()
     }
 
+    private fun grayLerp(from: Int, to: Int, t: Float): Int =
+        (from + (to - from) * t).toInt().coerceIn(0, 255)
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width == 0 || height == 0) return
+
+        val inv = sim.invertT
+        val bgGray = grayLerp(4, 255, inv)
+        val elemGray = grayLerp(255, 4, inv)
+        bgPaint.color = Color.rgb(bgGray, bgGray, bgGray)
+        whitePaint.color = Color.rgb(elemGray, elemGray, elemGray)
+        ringPaint.color = Color.rgb(elemGray, elemGray, elemGray)
+        orbitOuterPaint.color = Color.argb(190, grayLerp(255, 65, inv), grayLerp(255, 65, inv), grayLerp(255, 65, inv))
+        orbitInnerPaint.color = Color.argb(150, grayLerp(255, 105, inv), grayLerp(255, 105, inv), grayLerp(255, 105, inv))
+        blurPaints.forEachIndexed { i, paint ->
+            val g = grayLerp(255, 4, inv)
+            paint.color = Color.argb(blurAlphas[i], g, g, g)
+        }
 
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
 
         val cx = width / 2f
         val cy = height / 2f
 
-        // проекции сэмплов в нормализованные координаты + границы для fit
         var maxX = 0.256f
         var maxY = 0.256f
         fun fillSamples(radius: Float, out: FloatArray) {
@@ -145,29 +173,24 @@ class OrbitView @JvmOverloads constructor(
             val f = 1f - exp(-8f * lastDt)
             fitScaleCurrent += (targetScale - fitScaleCurrent) * f
         }
-        val scale = fitScaleCurrent
+        val scale = fitScaleCurrent * sim.zoom
 
         fun screenX(nx: Float) = cx + nx * scale
         fun screenY(ny: Float) = cy + ny * scale
 
-        // орбиты
         drawLoop(canvas, outerXY, orbitOuterPaint, scale * 0.030f, ::screenX, ::screenY)
         drawLoop(canvas, innerXY, orbitInnerPaint, scale * 0.024f, ::screenX, ::screenY)
 
-        // дальняя часть кольца (persp < 1 — дальше центра)
         ringPaint.strokeWidth = scale * 0.025f
         drawRingSegments(canvas, front = false, ::screenX, ::screenY)
 
-        // дальние спутники
         drawSatellites(canvas, far = true, ::screenX, ::screenY, scale)
 
-        // планета
-        canvas.drawCircle(cx, cy, 0.256f * scale, whitePaint)
+        lastPlanetRadiusPx = 0.256f * scale
+        canvas.drawCircle(cx, cy, lastPlanetRadiusPx, whitePaint)
 
-        // ближняя часть кольца
         drawRingSegments(canvas, front = true, ::screenX, ::screenY)
 
-        // ближние спутники (и запись предыдущих позиций для размытия)
         drawSatellites(canvas, far = false, ::screenX, ::screenY, scale)
     }
 
@@ -192,9 +215,7 @@ class OrbitView @JvmOverloads constructor(
     ) {
         for (i in 0 until sampleCount) {
             val j = (i + 1) % sampleCount
-            val zA = ringPersp[i]
-            val zB = ringPersp[j]
-            val isFront = zA > 1f && zB > 1f
+            val isFront = ringPersp[i] > 1f && ringPersp[j] > 1f
             if (isFront == front) {
                 canvas.drawLine(
                     sx(ringXY[i * 2]), sy(ringXY[i * 2 + 1]),
@@ -217,9 +238,12 @@ class OrbitView @JvmOverloads constructor(
 
             val x = sx(p.first)
             val y = sy(p.second)
-            val diameter = orb.size * scale * p.third
+            var diameter = orb.size * scale * p.third
+            if (index == grabbedOrbIndex) diameter *= 1.25f
+            lastSatXY[index * 2] = x
+            lastSatXY[index * 2 + 1] = y
+            lastSatDiameter[index] = diameter
 
-            // размытие в движении: затухающие штрихи назад по экранной скорости
             val prevX = prevSatXY[index * 2]
             val prevY = prevSatXY[index * 2 + 1]
             if (!prevX.isNaN() && lastDt > 0f) {
@@ -249,23 +273,77 @@ class OrbitView @JvmOverloads constructor(
         }
     }
 
+    private fun normalizeDelta(a: Float): Float {
+        var d = a
+        while (d > PI.toFloat()) d -= 2 * PI.toFloat()
+        while (d < -PI.toFloat()) d += 2 * PI.toFloat()
+        return d
+    }
+
+    private fun effectiveScale(): Float = fitScaleCurrent * sim.zoom
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val scaleEff = effectiveScale()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 performClick()
                 activePointerId = event.getPointerId(0)
                 lastX = event.getX(0)
                 lastY = event.getY(0)
+                tapDownX = lastX
+                tapDownY = lastY
+                downTime = event.eventTime
                 twistPrevAngle = Float.NaN
-                sim.rotateBy(0f, 0f)
+                pinchPrevSpan = 0f
+                grabbedOrbIndex = -1
+                tapPlanetCandidate = false
+
+                val cx = width / 2f
+                val cy = height / 2f
+                var hitOrb = -1
+                var hitDist = Float.MAX_VALUE
+                if (scaleEff > 0f) {
+                    for (i in sim.orbs.indices) {
+                        val sx = lastSatXY[i * 2]
+                        if (sx.isNaN()) continue
+                        val sy = lastSatXY[i * 2 + 1]
+                        val d = hypot(event.x - sx, event.y - sy)
+                        val threshold = maxOf(lastSatDiameter[i] * 0.9f, 40f)
+                        if (d <= threshold && d < hitDist) {
+                            hitDist = d
+                            hitOrb = i
+                        }
+                    }
+                }
+
+                if (hitOrb >= 0) {
+                    grabbedOrbIndex = hitOrb
+                    val nx = (event.x - cx) / scaleEff
+                    val ny = (event.y - cy) / scaleEff
+                    grabPrevAngle = sim.orbitalAngleFromScreen(nx, ny)
+                    grabVel = 0f
+                    lastGrabTime = event.eventTime
+                    sim.endCameraDrag(0f, 0f, 0f)
+                    sim.spinOrb(sim.orbs[hitOrb], 0f)
+                } else {
+                    val distCenter = hypot(event.x - cx, event.y - cy)
+                    tapPlanetCandidate = lastPlanetRadiusPx > 0f && distCenter <= lastPlanetRadiusPx
+                    sim.rotateBy(0f, 0f)
+                }
+
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
                 prevSatXY.fill(Float.NaN)
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                if (grabbedOrbIndex >= 0) {
+                    sim.flingOrb(sim.orbs[grabbedOrbIndex], grabVel)
+                    grabbedOrbIndex = -1
+                }
                 velocityTracker?.addMovement(event)
                 if (event.pointerCount >= 2) {
+                    pinchPrevSpan = pointerSpan(event)
                     twistPrevAngle = twistAngle(event)
                 }
                 return true
@@ -273,12 +351,14 @@ class OrbitView @JvmOverloads constructor(
             MotionEvent.ACTION_MOVE -> {
                 velocityTracker?.addMovement(event)
                 if (event.pointerCount >= 2) {
+                    val span = pointerSpan(event)
+                    if (pinchPrevSpan > 0f && span > 0f) {
+                        sim.pinchZoom(span / pinchPrevSpan)
+                    }
+                    pinchPrevSpan = span
                     val current = twistAngle(event)
                     if (!twistPrevAngle.isNaN()) {
-                        var delta = current - twistPrevAngle
-                        while (delta > PI.toFloat()) delta -= 2 * PI.toFloat()
-                        while (delta < -PI.toFloat()) delta += 2 * PI.toFloat()
-                        sim.rollBy(-delta)
+                        sim.rollBy(-normalizeDelta(current - twistPrevAngle))
                     }
                     twistPrevAngle = current
                     if (activePointerId >= 0) {
@@ -286,6 +366,24 @@ class OrbitView @JvmOverloads constructor(
                         if (idx >= 0) {
                             lastX = event.getX(idx)
                             lastY = event.getY(idx)
+                        }
+                    }
+                } else if (grabbedOrbIndex >= 0) {
+                    if (scaleEff > 0f && activePointerId >= 0) {
+                        val idx = event.findPointerIndex(activePointerId)
+                        if (idx >= 0) {
+                            val nx = (event.getX(idx) - width / 2f) / scaleEff
+                            val ny = (event.getY(idx) - height / 2f) / scaleEff
+                            val ang = sim.orbitalAngleFromScreen(nx, ny)
+                            val delta = normalizeDelta(ang - grabPrevAngle)
+                            sim.spinOrb(sim.orbs[grabbedOrbIndex], delta)
+                            val now = event.eventTime
+                            val dtSec = (now - lastGrabTime) / 1000f
+                            if (dtSec > 0.001f) {
+                                grabVel = grabVel * 0.6f + (delta / dtSec) * 0.4f
+                            }
+                            grabPrevAngle = ang
+                            lastGrabTime = now
                         }
                     }
                 } else if (activePointerId >= 0) {
@@ -323,14 +421,13 @@ class OrbitView @JvmOverloads constructor(
                         lastX = nextX
                         lastY = nextY
                         twistPrevAngle = Float.NaN
+                        pinchPrevSpan = 0f
                         velocityTracker?.clear()
                     } else {
                         activePointerId = -1
                         sim.endCameraDrag(0f, 0f, 0f)
                     }
                 } else if (event.pointerCount == 2) {
-                    // поднялся неактивный палец после twist: переякорить last на активный,
-                    // иначе следующий одно-пальцевый MOVE даст скачок от устаревшей точки
                     val idx = if (activePointerId >= 0) event.findPointerIndex(activePointerId) else -1
                     if (idx >= 0) {
                         lastX = event.getX(idx)
@@ -338,18 +435,35 @@ class OrbitView @JvmOverloads constructor(
                     }
                     velocityTracker?.clear()
                 }
-                if (event.pointerCount <= 2) twistPrevAngle = Float.NaN
+                if (event.pointerCount <= 2) {
+                    twistPrevAngle = Float.NaN
+                    pinchPrevSpan = 0f
+                }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val isTap = tapPlanetCandidate &&
+                    event.eventTime - downTime < 250 &&
+                    hypot(event.x - tapDownX, event.y - tapDownY) < 16f
+                val wasGrabbed = grabbedOrbIndex >= 0
+                if (wasGrabbed) {
+                    val vel = if (event.actionMasked == MotionEvent.ACTION_UP) grabVel else 0f
+                    sim.flingOrb(sim.orbs[grabbedOrbIndex], vel)
+                    grabbedOrbIndex = -1
+                }
                 velocityTracker?.let { tracker ->
                     tracker.addMovement(event)
-                    if (event.actionMasked == MotionEvent.ACTION_UP && activePointerId >= 0) {
-                        tracker.computeCurrentVelocity(1000)
-                        val vYaw = tracker.getXVelocity(activePointerId) / maxOf(1, width) * PI.toFloat() * 1.2f
-                        val vPitch = tracker.getYVelocity(activePointerId) / maxOf(1, height) * PI.toFloat() * 1.2f
-                        sim.endCameraDrag(vYaw, vPitch, 0f)
-                    } else {
+                    if (event.actionMasked == MotionEvent.ACTION_UP && activePointerId >= 0 && !wasGrabbed) {
+                        if (isTap) {
+                            sim.toggleInversion()
+                            sim.endCameraDrag(0f, 0f, 0f)
+                        } else {
+                            tracker.computeCurrentVelocity(1000)
+                            val vYaw = tracker.getXVelocity(activePointerId) / maxOf(1, width) * PI.toFloat() * 1.2f
+                            val vPitch = tracker.getYVelocity(activePointerId) / maxOf(1, height) * PI.toFloat() * 1.2f
+                            sim.endCameraDrag(vYaw, vPitch, 0f)
+                        }
+                    } else if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
                         sim.endCameraDrag(0f, 0f, 0f)
                     }
                     tracker.recycle()
@@ -357,6 +471,8 @@ class OrbitView @JvmOverloads constructor(
                 velocityTracker = null
                 activePointerId = -1
                 twistPrevAngle = Float.NaN
+                pinchPrevSpan = 0f
+                tapPlanetCandidate = false
                 return true
             }
         }
@@ -367,5 +483,12 @@ class OrbitView @JvmOverloads constructor(
         val dx = event.getX(1) - event.getX(0)
         val dy = event.getY(1) - event.getY(0)
         return atan2(dy, dx)
+    }
+
+    private fun pointerSpan(event: MotionEvent): Float {
+        if (event.pointerCount < 2) return 0f
+        val dx = event.getX(1) - event.getX(0)
+        val dy = event.getY(1) - event.getY(0)
+        return hypot(dx, dy)
     }
 }
